@@ -1,19 +1,140 @@
 <?php
+// Database configuration
+define('DB_HOST', 'localhost');
+define('DB_NAME', 'lms_db');
+define('DB_USER', 'root');
+define('DB_PASS', '');
+
+// Create database connection
+try {
+    $pdo = new PDO("mysql:host=" . DB_HOST . ";dbname=" . DB_NAME, DB_USER, DB_PASS);
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+} catch (PDOException $e) {
+    die("Database connection failed: " . $e->getMessage());
+}
+
+// Initialize database tables
+function initializeDatabase($pdo) {
+    // Users table
+    $pdo->exec("CREATE TABLE IF NOT EXISTS users (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        username VARCHAR(50) UNIQUE NOT NULL,
+        password VARCHAR(255) NOT NULL,
+        name VARCHAR(100) NOT NULL,
+        email VARCHAR(100) NOT NULL,
+        role ENUM('student', 'instructor', 'admin') DEFAULT 'student',
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )");
+    
+    // Courses table
+    $pdo->exec("CREATE TABLE IF NOT EXISTS courses (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        title VARCHAR(255) NOT NULL,
+        description TEXT,
+        instructor_id INT,
+        duration VARCHAR(50),
+        lessons INT DEFAULT 0,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (instructor_id) REFERENCES users(id)
+    )");
+    
+    // Enrollments table
+    $pdo->exec("CREATE TABLE IF NOT EXISTS enrollments (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        user_id INT,
+        course_id INT,
+        progress INT DEFAULT 0,
+        enrolled_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY unique_enrollment (user_id, course_id),
+        FOREIGN KEY (user_id) REFERENCES users(id),
+        FOREIGN KEY (course_id) REFERENCES courses(id)
+    )");
+    
+    // Lessons table
+    $pdo->exec("CREATE TABLE IF NOT EXISTS lessons (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        course_id INT,
+        title VARCHAR(255) NOT NULL,
+        content TEXT,
+        order_index INT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (course_id) REFERENCES courses(id)
+    )");
+    
+    // Lesson progress table
+    $pdo->exec("CREATE TABLE IF NOT EXISTS lesson_progress (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        enrollment_id INT,
+        lesson_id INT,
+        completed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE KEY unique_lesson_progress (enrollment_id, lesson_id),
+        FOREIGN KEY (enrollment_id) REFERENCES enrollments(id),
+        FOREIGN KEY (lesson_id) REFERENCES lessons(id)
+    )");
+    
+    // Insert default admin user if not exists
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM users WHERE username = 'admin'");
+    $stmt->execute();
+    if ($stmt->fetchColumn() == 0) {
+        $hashedPassword = password_hash('admin123', PASSWORD_DEFAULT);
+        $pdo->prepare("INSERT INTO users (username, password, name, email, role) 
+                      VALUES ('admin', ?, 'Administrator', 'admin@lms.com', 'admin')")
+            ->execute([$hashedPassword]);
+    }
+    
+    // Insert default student user if not exists
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM users WHERE username = 'student'");
+    $stmt->execute();
+    if ($stmt->fetchColumn() == 0) {
+        $hashedPassword = password_hash('password', PASSWORD_DEFAULT);
+        $pdo->prepare("INSERT INTO users (username, password, name, email) 
+                      VALUES ('student', ?, 'John Doe', 'student@lms.com')")
+            ->execute([$hashedPassword]);
+    }
+    
+    // Insert sample courses if none exist
+    $stmt = $pdo->prepare("SELECT COUNT(*) FROM courses");
+    $stmt->execute();
+    if ($stmt->fetchColumn() == 0) {
+        // Get admin ID
+        $stmt = $pdo->prepare("SELECT id FROM users WHERE username = 'admin'");
+        $stmt->execute();
+        $adminId = $stmt->fetchColumn();
+        
+        // Insert sample courses
+        $sampleCourses = [
+            ['title' => 'Advanced Web Development', 'description' => 'Learn HTML, CSS, JavaScript, and React', 'duration' => '6 weeks', 'lessons' => 12],
+            ['title' => 'Database Management', 'description' => 'SQL, MongoDB, Data Modeling', 'duration' => '4 weeks', 'lessons' => 8],
+            ['title' => 'Cybersecurity Fundamentals', 'description' => 'Security Principles, Threat Detection', 'duration' => '5 weeks', 'lessons' => 10],
+            ['title' => 'Machine Learning Basics', 'description' => 'Algorithms, Data Preprocessing, Models', 'duration' => '8 weeks', 'lessons' => 14],
+            ['title' => 'Project Management', 'description' => 'Agile, Scrum, Team Management', 'duration' => '5 weeks', 'lessons' => 9],
+            ['title' => 'Digital Marketing', 'description' => 'SEO, Social Media, Content Strategy', 'duration' => '4 weeks', 'lessons' => 7]
+        ];
+        
+        foreach ($sampleCourses as $course) {
+            $pdo->prepare("INSERT INTO courses (title, description, instructor_id, duration, lessons) 
+                          VALUES (?, ?, ?, ?, ?)")
+                ->execute([$course['title'], $course['description'], $adminId, $course['duration'], $course['lessons']]);
+        }
+    }
+}
+
+// Initialize the database
+initializeDatabase($pdo);
+
+// Start session
 session_start();
-require_once 'db_connect.php'; // Database connection
 
 // Handle form submissions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (isset($_POST['login'])) {
-        handleLogin();
+        handleLogin($pdo);
     } elseif (isset($_POST['register'])) {
-        handleRegistration();
+        handleRegistration($pdo);
     } elseif (isset($_POST['enroll'])) {
-        handleEnrollment();
+        handleEnrollment($pdo);
     } elseif (isset($_POST['complete_lesson'])) {
-        handleLessonCompletion();
-    } elseif (isset($_POST['update_profile'])) {
-        handleProfileUpdate();
+        handleLessonCompletion($pdo);
     }
 }
 
@@ -22,14 +143,14 @@ if (isset($_GET['action'])) {
     if ($_GET['action'] === 'logout') {
         handleLogout();
     } elseif ($_GET['action'] === 'enroll' && isset($_GET['course_id'])) {
-        handleEnrollmentGet();
+        handleEnrollmentGet($pdo);
     } elseif ($_GET['action'] === 'complete_lesson' && isset($_GET['lesson_id'])) {
-        handleLessonCompletionGet();
+        handleLessonCompletionGet($pdo);
     }
 }
 
-function handleLogin() {
-    global $pdo, $error;
+function handleLogin($pdo) {
+    global $error;
     
     $username = $_POST['username'];
     $password = $_POST['password'];
@@ -47,7 +168,7 @@ function handleLogin() {
                 'email' => $user['email'],
                 'role' => $user['role']
             ];
-            header("Location: index.php");
+            header("Location: " . $_SERVER['PHP_SELF']);
             exit();
         } else {
             $error = "Invalid username or password";
@@ -57,8 +178,8 @@ function handleLogin() {
     }
 }
 
-function handleRegistration() {
-    global $pdo, $error, $success;
+function handleRegistration($pdo) {
+    global $error, $success;
     
     $name = $_POST['name'];
     $username = $_POST['username'];
@@ -104,9 +225,7 @@ function handleRegistration() {
     }
 }
 
-function handleEnrollment() {
-    global $pdo;
-    
+function handleEnrollment($pdo) {
     if (!isset($_SESSION['user'])) return;
     
     $user_id = $_SESSION['user']['id'];
@@ -116,7 +235,7 @@ function handleEnrollment() {
         $stmt = $pdo->prepare("INSERT INTO enrollments (user_id, course_id) VALUES (:user_id, :course_id)");
         $stmt->execute(['user_id' => $user_id, 'course_id' => $course_id]);
         
-        header("Location: index.php?page=course&id=" . $course_id);
+        header("Location: " . $_SERVER['PHP_SELF'] . "?page=course&id=" . $course_id);
         exit();
     } catch (PDOException $e) {
         // If it's a duplicate entry error, ignore it
@@ -126,9 +245,27 @@ function handleEnrollment() {
     }
 }
 
-function handleLessonCompletion() {
-    global $pdo;
+function handleEnrollmentGet($pdo) {
+    if (!isset($_SESSION['user'])) return;
     
+    $user_id = $_SESSION['user']['id'];
+    $course_id = $_GET['course_id'];
+    
+    try {
+        $stmt = $pdo->prepare("INSERT INTO enrollments (user_id, course_id) VALUES (:user_id, :course_id)");
+        $stmt->execute(['user_id' => $user_id, 'course_id' => $course_id]);
+        
+        header("Location: " . $_SERVER['PHP_SELF'] . "?page=course&id=" . $course_id);
+        exit();
+    } catch (PDOException $e) {
+        // If it's a duplicate entry error, ignore it
+        if ($e->getCode() !== '23000') {
+            $error = "Database error: " . $e->getMessage();
+        }
+    }
+}
+
+function handleLessonCompletion($pdo) {
     if (!isset($_SESSION['user'])) return;
     
     $user_id = $_SESSION['user']['id'];
@@ -151,7 +288,7 @@ function handleLessonCompletion() {
             $stmt->execute(['enrollment_id' => $enrollment['id'], 'lesson_id' => $lesson_id]);
             
             // Update overall progress
-            updateCourseProgress($enrollment['id']);
+            updateCourseProgress($pdo, $enrollment['id']);
         }
         
         header("Location: " . $_SERVER['HTTP_REFERER']);
@@ -164,9 +301,43 @@ function handleLessonCompletion() {
     }
 }
 
-function updateCourseProgress($enrollment_id) {
-    global $pdo;
+function handleLessonCompletionGet($pdo) {
+    if (!isset($_SESSION['user'])) return;
     
+    $user_id = $_SESSION['user']['id'];
+    $lesson_id = $_GET['lesson_id'];
+    
+    try {
+        // Get enrollment ID
+        $stmt = $pdo->prepare("
+            SELECT e.id 
+            FROM enrollments e 
+            JOIN lessons l ON e.course_id = l.course_id 
+            WHERE e.user_id = :user_id AND l.id = :lesson_id
+        ");
+        $stmt->execute(['user_id' => $user_id, 'lesson_id' => $lesson_id]);
+        $enrollment = $stmt->fetch();
+        
+        if ($enrollment) {
+            // Record lesson completion
+            $stmt = $pdo->prepare("INSERT INTO lesson_progress (enrollment_id, lesson_id) VALUES (:enrollment_id, :lesson_id)");
+            $stmt->execute(['enrollment_id' => $enrollment['id'], 'lesson_id' => $lesson_id]);
+            
+            // Update overall progress
+            updateCourseProgress($pdo, $enrollment['id']);
+        }
+        
+        header("Location: " . $_SERVER['HTTP_REFERER']);
+        exit();
+    } catch (PDOException $e) {
+        // If it's a duplicate entry error, ignore it
+        if ($e->getCode() !== '23000') {
+            $error = "Database error: " . $e->getMessage();
+        }
+    }
+}
+
+function updateCourseProgress($pdo, $enrollment_id) {
     try {
         // Get total lessons in course
         $stmt = $pdo->prepare("
@@ -204,13 +375,11 @@ function updateCourseProgress($enrollment_id) {
 
 function handleLogout() {
     session_destroy();
-    header("Location: index.php");
+    header("Location: " . $_SERVER['PHP_SELF']);
     exit();
 }
 
-function getCourses() {
-    global $pdo;
-    
+function getCourses($pdo) {
     try {
         $stmt = $pdo->query("
             SELECT c.*, u.name as instructor_name 
@@ -224,9 +393,7 @@ function getCourses() {
     }
 }
 
-function getEnrolledCourses($user_id) {
-    global $pdo;
-    
+function getEnrolledCourses($pdo, $user_id) {
     try {
         $stmt = $pdo->prepare("
             SELECT c.*, e.progress, u.name as instructor_name 
@@ -243,9 +410,7 @@ function getEnrolledCourses($user_id) {
     }
 }
 
-function getCourse($course_id) {
-    global $pdo;
-    
+function getCourse($pdo, $course_id) {
     try {
         $stmt = $pdo->prepare("
             SELECT c.*, u.name as instructor_name 
@@ -260,9 +425,7 @@ function getCourse($course_id) {
     }
 }
 
-function getLessons($course_id) {
-    global $pdo;
-    
+function getLessons($pdo, $course_id) {
     try {
         $stmt = $pdo->prepare("
             SELECT * FROM lessons 
@@ -276,9 +439,7 @@ function getLessons($course_id) {
     }
 }
 
-function isEnrolled($user_id, $course_id) {
-    global $pdo;
-    
+function isEnrolled($pdo, $user_id, $course_id) {
     try {
         $stmt = $pdo->prepare("
             SELECT id FROM enrollments 
@@ -291,9 +452,7 @@ function isEnrolled($user_id, $course_id) {
     }
 }
 
-function isLessonCompleted($user_id, $lesson_id) {
-    global $pdo;
-    
+function isLessonCompleted($pdo, $user_id, $lesson_id) {
     try {
         $stmt = $pdo->prepare("
             SELECT lp.id 
@@ -308,24 +467,89 @@ function isLessonCompleted($user_id, $lesson_id) {
     }
 }
 
-// Database connection (db_connect.php)
-$host = 'localhost';
-$dbname = 'lms_db';
-$username = 'root';
-$password = '';
-
-try {
-    $pdo = new PDO("mysql:host=$host;dbname=$dbname;charset=utf8", $username, $password);
-    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-} catch (PDOException $e) {
-    die("Database connection failed: " . $e->getMessage());
-}
-
 // Initialize variables
 $error = '';
 $success = '';
 $page = isset($_GET['page']) ? $_GET['page'] : 'home';
 $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
+
+// Add sample lessons if needed
+function addSampleLessons($pdo) {
+    // Check if any lessons exist
+    $stmt = $pdo->query("SELECT COUNT(*) FROM lessons");
+    if ($stmt->fetchColumn() == 0) {
+        // Get all courses
+        $courses = $pdo->query("SELECT id, title FROM courses")->fetchAll();
+        
+        foreach ($courses as $course) {
+            $lessonTitles = [
+                'Advanced Web Development' => [
+                    'Introduction to HTML5', 
+                    'CSS3 and Responsive Design', 
+                    'JavaScript Fundamentals', 
+                    'Advanced JavaScript', 
+                    'Introduction to React', 
+                    'React Hooks and State Management', 
+                    'React Router', 
+                    'API Integration'
+                ],
+                'Database Management' => [
+                    'Database Fundamentals', 
+                    'SQL Basics', 
+                    'Advanced SQL', 
+                    'NoSQL Databases', 
+                    'MongoDB Fundamentals', 
+                    'Data Modeling', 
+                    'Database Administration'
+                ],
+                'Cybersecurity Fundamentals' => [
+                    'Introduction to Cybersecurity', 
+                    'Security Principles', 
+                    'Cryptography Basics', 
+                    'Network Security', 
+                    'Web Application Security', 
+                    'Threat Detection'
+                ],
+                'Machine Learning Basics' => [
+                    'Introduction to Machine Learning', 
+                    'Data Preprocessing', 
+                    'Supervised Learning', 
+                    'Unsupervised Learning', 
+                    'Neural Networks', 
+                    'Model Evaluation'
+                ],
+                'Project Management' => [
+                    'Project Management Fundamentals', 
+                    'Agile Methodology', 
+                    'Scrum Framework', 
+                    'Team Management', 
+                    'Risk Management', 
+                    'Project Documentation'
+                ],
+                'Digital Marketing' => [
+                    'Digital Marketing Overview', 
+                    'SEO Fundamentals', 
+                    'Social Media Marketing', 
+                    'Content Strategy', 
+                    'Email Marketing', 
+                    'Analytics and Reporting'
+                ]
+            ];
+            
+            if (isset($lessonTitles[$course['title']])) {
+                $order = 1;
+                foreach ($lessonTitles[$course['title']] as $lessonTitle) {
+                    $pdo->prepare("INSERT INTO lessons (course_id, title, order_index) VALUES (?, ?, ?)")
+                        ->execute([$course['id'], $lessonTitle, $order]);
+                    $order++;
+                }
+            }
+        }
+    }
+}
+
+// Add sample lessons
+addSampleLessons($pdo);
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -729,11 +953,59 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
             gap: 1rem;
             margin-top: 1.5rem;
         }
+        
+        /* Registration Form */
+        .registration-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: linear-gradient(135deg, var(--primary), var(--secondary));
+            padding: 2rem;
+        }
+        
+        .registration-form {
+            background: white;
+            padding: 2rem;
+            border-radius: var(--border-radius);
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+            width: 100%;
+            max-width: 500px;
+        }
+        
+        .registration-form h2 {
+            text-align: center;
+            margin-bottom: 1.5rem;
+            color: var(--dark);
+        }
+        
+        .tabs {
+            display: flex;
+            margin-bottom: 1.5rem;
+            border-bottom: 1px solid var(--light-gray);
+        }
+        
+        .tab {
+            padding: 0.8rem 1.5rem;
+            cursor: pointer;
+            border-bottom: 3px solid transparent;
+        }
+        
+        .tab.active {
+            border-bottom-color: var(--primary);
+            color: var(--primary);
+            font-weight: 600;
+        }
     </style>
 </head>
 <body>
     <?php if (!$user): ?>
-    <div class="login-container">
+    <div class="tabs" style="position: absolute; top: 0; left: 0; right: 0; background: white; z-index: 1000;">
+        <div class="tab active" onclick="showLogin()">Login</div>
+        <div class="tab" onclick="showRegister()">Register</div>
+    </div>
+    
+    <div class="login-container" id="loginContainer">
         <div class="login-form">
             <h2><i class="fas fa-graduation-cap"></i> LearnHub LMS</h2>
             
@@ -766,12 +1038,69 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                     Username: <code>admin</code> / Password: <code>admin123</code>
                 </p>
             </div>
+        </div>
+    </div>
+    
+    <div class="registration-container" id="registerContainer" style="display: none;">
+        <div class="registration-form">
+            <h2><i class="fas fa-user-plus"></i> Create Account</h2>
+            
+            <?php if ($error): ?>
+                <div class="alert alert-error"><?php echo $error; ?></div>
+            <?php endif; ?>
+            
+            <form method="post">
+                <input type="hidden" name="register" value="1">
+                <div class="form-group">
+                    <label for="name">Full Name</label>
+                    <input type="text" id="name" name="name" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="email">Email</label>
+                    <input type="email" id="email" name="email" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="reg_username">Username</label>
+                    <input type="text" id="reg_username" name="username" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="reg_password">Password</label>
+                    <input type="password" id="reg_password" name="password" required>
+                </div>
+                
+                <div class="form-group">
+                    <label for="confirm_password">Confirm Password</label>
+                    <input type="password" id="confirm_password" name="confirm_password" required>
+                </div>
+                
+                <button type="submit" class="btn btn-primary" style="width: 100%;">Register</button>
+            </form>
             
             <div style="margin-top: 1.5rem; text-align: center;">
-                <p>Don't have an account? <a href="register.php" style="color: var(--primary);">Register here</a></p>
+                <p>Already have an account? <a href="javascript:void(0)" onclick="showLogin()" style="color: var(--primary);">Login here</a></p>
             </div>
         </div>
     </div>
+    
+    <script>
+        function showLogin() {
+            document.getElementById('loginContainer').style.display = 'flex';
+            document.getElementById('registerContainer').style.display = 'none';
+            document.querySelectorAll('.tab')[0].classList.add('active');
+            document.querySelectorAll('.tab')[1].classList.remove('active');
+        }
+        
+        function showRegister() {
+            document.getElementById('loginContainer').style.display = 'none';
+            document.getElementById('registerContainer').style.display = 'flex';
+            document.querySelectorAll('.tab')[0].classList.remove('active');
+            document.querySelectorAll('.tab')[1].classList.add('active');
+        }
+    </script>
+    
     <?php else: ?>
     <div class="container">
         <header>
@@ -833,7 +1162,7 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                 
                 <div class="dashboard-cards">
                     <?php
-                    $enrolled_courses = getEnrolledCourses($user['id']);
+                    $enrolled_courses = getEnrolledCourses($pdo, $user['id']);
                     $total_courses = count($enrolled_courses);
                     $total_progress = 0;
                     
@@ -905,7 +1234,7 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                 <div class="card">
                     <ul class="course-list">
                         <?php 
-                        $enrolled_courses = getEnrolledCourses($user['id']);
+                        $enrolled_courses = getEnrolledCourses($pdo, $user['id']);
                         if (count($enrolled_courses) > 0): 
                             foreach ($enrolled_courses as $course): 
                         ?>
@@ -946,9 +1275,9 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                 <div class="card">
                     <ul class="course-list">
                         <?php 
-                        $courses = getCourses();
+                        $courses = getCourses($pdo);
                         foreach ($courses as $course): 
-                            $is_enrolled = isEnrolled($user['id'], $course['id']);
+                            $is_enrolled = isEnrolled($pdo, $user['id'], $course['id']);
                         ?>
                         <li class="course-item">
                             <div class="course-info">
@@ -968,10 +1297,7 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                             <?php if ($is_enrolled): ?>
                                 <a href="?page=course&id=<?php echo $course['id']; ?>" class="btn btn-primary">Continue</a>
                             <?php else: ?>
-                                <form method="post" style="display: inline;">
-                                    <input type="hidden" name="course_id" value="<?php echo $course['id']; ?>">
-                                    <button type="submit" name="enroll" class="btn btn-primary">Enroll</button>
-                                </form>
+                                <a href="?action=enroll&course_id=<?php echo $course['id']; ?>" class="btn btn-primary">Enroll</a>
                             <?php endif; ?>
                         </li>
                         <?php endforeach; ?>
@@ -981,9 +1307,9 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
             <?php elseif ($page === 'course' && isset($_GET['id'])): ?>
                 <?php
                 $course_id = $_GET['id'];
-                $course = getCourse($course_id);
-                $lessons = getLessons($course_id);
-                $is_enrolled = isEnrolled($user['id'], $course_id);
+                $course = getCourse($pdo, $course_id);
+                $lessons = getLessons($pdo, $course_id);
+                $is_enrolled = isEnrolled($pdo, $user['id'], $course_id);
                 
                 if (!$course) {
                     echo "<p>Course not found.</p>";
@@ -1009,7 +1335,7 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                     <h3>Lessons</h3>
                     <ul class="lesson-list">
                         <?php foreach ($lessons as $lesson): 
-                            $is_completed = isLessonCompleted($user['id'], $lesson['id']);
+                            $is_completed = isLessonCompleted($pdo, $user['id'], $lesson['id']);
                         ?>
                         <li class="lesson-item">
                             <div class="lesson-info">
@@ -1023,10 +1349,7 @@ $user = isset($_SESSION['user']) ? $_SESSION['user'] : null;
                             <?php if ($is_completed): ?>
                                 <span style="color: var(--success);"><i class="fas fa-check-circle"></i> Completed</span>
                             <?php else: ?>
-                                <form method="post">
-                                    <input type="hidden" name="lesson_id" value="<?php echo $lesson['id']; ?>">
-                                    <button type="submit" name="complete_lesson" class="btn btn-primary btn-sm">Mark Complete</button>
-                                </form>
+                                <a href="?action=complete_lesson&lesson_id=<?php echo $lesson['id']; ?>" class="btn btn-primary btn-sm">Mark Complete</a>
                             <?php endif; ?>
                         </li>
                         <?php endforeach; ?>
