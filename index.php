@@ -1,6 +1,5 @@
 <?php
 session_start();
-
 // Database configuration
 define('DB_HOST', 'localhost');
 define('DB_NAME', 'lms_db');
