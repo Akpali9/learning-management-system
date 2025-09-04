@@ -13,7 +13,6 @@ try {
 } catch (PDOException $e) {
     die("Database connection failed: " . $e->getMessage());
 }
-
 // Initialize database tables
 function initializeDatabase($pdo) {
     // Users table
