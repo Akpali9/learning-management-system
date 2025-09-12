@@ -25,7 +25,7 @@ function initializeDatabase($pdo) {
         role ENUM('student', 'instructor', 'admin', 'superadmin') DEFAULT 'student',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )");
-    
+
     // Courses table
     $pdo->exec("CREATE TABLE IF NOT EXISTS courses (
         id INT AUTO_INCREMENT PRIMARY KEY,
